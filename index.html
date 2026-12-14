@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>공룡 달리기 - 장애물 피하기</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Noto+Sans+KR:wght@400;700&display=swap');
+
+        body {
+            font-family: 'Noto Sans KR', sans-serif;
+            touch-action: manipulation;
+            user-select: none;
+            -webkit-user-select: none;
+            overflow: hidden;
+        }
+
+        .retro-font {
+            font-family: 'Press Start 2P', monospace;
+        }
+
+        #game-container {
+            transition: background-color 1s ease, color 1s ease;
+        }
+
+        canvas {
+            display: block;
+            image-rendering: pixelated;
+        }
+
+        /* 버튼 입체 효과 */
+        .game-btn {
+            transition: all 0.1s ease;
+            box-shadow: 0 4px 0 #4b5563;
+        }
+        .game-btn:active {
+            transform: translateY(4px);
+            box-shadow: 0 0px 0 #4b5563;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800 h-screen flex flex-col items-center justify-center p-4 transition-colors duration-1000" id="main-body">
+
+    <!-- 상단 헤더 & 점수판 -->
+    <div class="w-full max-w-4xl flex flex-col sm:flex-row justify-between items-center mb-4 gap-2">
+        <div class="flex items-center gap-3">
+            <span class="text-3xl">🦖</span>
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight">DINO RUNNER</h1>
+        </div>
+        
+        <div class="flex items-center gap-6 retro-font text-sm sm:text-base bg-white/80 dark:bg-gray-800/80 px-4 py-2 rounded-xl shadow-sm border border-gray-200 dark:border-gray-700" id="score-board">
+            <div class="text-gray-500">
+                HI <span id="high-score" class="text-gray-800">00000</span>
+            </div>
+            <div>
+                <span id="current-score">00000</span>
+            </div>
+            <button id="sound-toggle" class="text-lg focus:outline-none hover:scale-110 transition-transform" title="소리 켜기/끄기">
+                🔊
+            </button>
+        </div>
+    </div>
+
+    <!-- 메인 게임 캔버스 영역 -->
+    <div id="game-wrapper" class="relative w-full max-w-4xl h-64 sm:h-80 bg-white rounded-2xl shadow-xl overflow-hidden border-2 border-gray-300 transition-colors duration-1000">
+        <canvas id="gameCanvas" class="w-full h-full"></canvas>
+
+        <!-- 시작 및 게임 오버 오버레이 -->
+        <div id="overlay" class="absolute inset-0 flex flex-col items-center justify-center bg-black/40 backdrop-blur-[2px] text-white p-4 text-center">
+            <div id="overlay-icon" class="text-5xl mb-3 animate-bounce">🦖</div>
+            <h2 id="overlay-title" class="retro-font text-xl sm:text-3xl mb-2 text-yellow-300 drop-shadow-md">DINO RUN</h2>
+            <p id="overlay-desc" class="text-sm sm:text-base mb-6 text-gray-100">스페이스바, 위쪽 화살표 또는 화면을 터치하여 시작하세요!</p>
+            <button id="start-btn" class="retro-font bg-emerald-500 hover:bg-emerald-400 text-white px-6 py-3 rounded-xl text-sm sm:text-base shadow-lg transform transition active:scale-95 cursor-pointer">
+                START GAME
+            </button>
+        </div>
+    </div>
+
+    <!-- 모바일 & PC 조작 버튼 (캔버스 외부 배치) -->
+    <div class="w-full max-w-4xl mt-6 flex flex-col items-center gap-4">
+        <div class="flex justify-center gap-4 w-full sm:w-auto">
+            <button id="btn-jump" class="game-btn flex-1 sm:flex-none sm:w-40 bg-gray-700 hover:bg-gray-600 text-white font-bold py-4 px-6 rounded-2xl flex items-center justify-center gap-2 text-lg cursor-pointer">
+                <span>⬆️</span> 점프 (Space)
+            </button>
+            <button id="btn-duck" class="game-btn flex-1 sm:flex-none sm:w-40 bg-gray-700 hover:bg-gray-600 text-white font-bold py-4 px-6 rounded-2xl flex items-center justify-center gap-2 text-lg cursor-pointer">
+                <span>⬇️</span> 숙이기 (Down)
+            </button>
+        </div>
+        
+        <p class="text-xs sm:text-sm text-gray-500 text-center">
+            💡 팁: 점수가 오를수록 속도가 빨라지며, 700점마다 낮과 밤이 바뀝니다!
+        </p>
+    </div>
+
+    <script>
+        /**
+         * 픽셀 아트 매트릭스 렌더러 헬퍼
+         */
+        function drawPixelArt(ctx, matrix, palette, x, y, pixelSize) {
+            for (let r = 0; r < matrix.length; r++) {
+                const row = matrix[r];
+                for (let c = 0; c < row.length; c++) {
+                    const char = row[c];
+                    if (char !== '.' && palette[char]) {
+                        ctx.fillStyle = palette[char];
+                        ctx.fillRect(
+                            Math.floor(x + c * pixelSize),
+                            Math.floor(y + r * pixelSize),
+                            pixelSize,
+                            pixelSize
+                        );
+                    }
+                }
+            }
+        }
+
+        // 정교한 도트 공룡 스프라이트 (서있는 자세 - 20x22 그리드, pixelSize = 2 -> 40x44)
+        const DINO_RUN_1 = [
+            "..........XXXXXXXX..",
+            ".........XXXXXXXXXX.",
+            ".........XX.XXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXX.....",
+            ".........XXXXXXXXX..",
+            "X.......XXXXXXXX....",
+            "X......XXXXXXXXXX...",
+            "XX....XXXXXXXXXXXX..",
+            "XXX..XXXXXXXXXXXX.X.",
+            "XXXXXXXXXXXXXXXXX...",
+            ".XXXXXXXXXXXXXXXX...",
+            "..XXXXXXXXXXXXXX....",
+            "...XXXXXXXXXXXX.....",
+            "....XXXXXXXXXX......",
+            ".....XXXX..XXX......",
+            ".....XXX....XX......",
+            ".....XX.............",
+            ".....XXX............",
+            "...................."
+        ];
+
+        const DINO_RUN_2 = [
+            "..........XXXXXXXX..",
+            ".........XXXXXXXXXX.",
+            ".........XX.XXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXX.....",
+            ".........XXXXXXXXX..",
+            "X.......XXXXXXXX....",
+            "X......XXXXXXXXXX...",
+            "XX....XXXXXXXXXXXX..",
+            "XXX..XXXXXXXXXXXX.X.",
+            "XXXXXXXXXXXXXXXXX...",
+            ".XXXXXXXXXXXXXXXX...",
+            "..XXXXXXXXXXXXXX....",
+            "...XXXXXXXXXXXX.....",
+            "....XXXXXXXXXX......",
+            ".....XXX..XXXX......",
+            "......XX...XXX......",
+            "............XX......",
+            "............XXX.....",
+            "...................."
+        ];
+
+        // 숙인 공룡 스프라이트 (27x13 그리드, pixelSize = 2 -> 54x26)
+        const DINO_DUCK_1 = [
+            ".................XXXXXXXX..",
+            "................XXXXXXXXXX.",
+            "XX..............XX.XXXXXXX.",
+            "XXX...XXXXXXXXXXXXXXXXXXXX.",
+            ".XXXXXXXXXXXXXXXXXXXXXXXXX.",
+            "..XXXXXXXXXXXXXXXXXXXX.....",
+            "...XXXXXXXXXXXXXXXXXXXXXX..",
+            "....XXXXXXXXXXXXXXXXXXXX...",
+            ".....XXXXXXXXXXXX..XX......",
+            "......XXXX...XXX...XX......",
+            "......XXX.....XX...........",
+            "......XXXX.................",
+            "..........................."
+        ];
+
+        const DINO_DUCK_2 = [
+            ".................XXXXXXXX..",
+            "................XXXXXXXXXX.",
+            "XX..............XX.XXXXXXX.",
+            "XXX...XXXXXXXXXXXXXXXXXXXX.",
+            ".XXXXXXXXXXXXXXXXXXXXXXXXX.",
+            "..XXXXXXXXXXXXXXXXXXXX.....",
+            "...XXXXXXXXXXXXXXXXXXXXXX..",
+            "....XXXXXXXXXXXXXXXXXXXX...",
+            ".....XXXXXXXXXXXX..XX......",
+            "......XXX....XXXX..XX......",
+            ".......XX.....XXX..........",
+            "...............XXXX........",
+            "..........................."
+        ];
+
+        /**
+         * 공룡(플레이어) 클래스
+         */
+        class Dino {
+            constructor() {
+                this.x = 50;
+                this.normalWidth = 40;
+                this.normalHeight = 44;
+                this.duckWidth = 54;
+                this.duckHeight = 26;
+                
+                this.width = this.normalWidth;
+                this.height = this.normalHeight;
+                this.y = groundY - this.height;
+                
+                this.dy = 0;
+                this.jumpForce = -12.5;
+                this.isGrounded = true;
+                this.isDucking = false;
+                this.legFrame = 0;
+            }
+
+            jump() {
+                if (this.isGrounded && !this.isDucking) {
+                    this.dy = this.jumpForce;
+                    this.isGrounded = false;
+                    sfx.playJump();
+                }
+            }
+
+            duck(state) {
+                if (this.isDucking === state) return;
+                this.isDucking = state;
+                if (state) {
+                    this.width = this.duckWidth;
+                    this.height = this.duckHeight;
+                    if (!this.isGrounded) {
+                        this.dy += 6;
+                    } else {
+                        this.y = groundY - this.height;
+                    }
+                } else {
+                    this.width = this.normalWidth;
+                    this.height = this.normalHeight;
+                    if (this.isGrounded) {
+                        this.y = groundY - this.height;
+                    }
+                }
+            }
+
+            update() {
+                if (!this.isGrounded) {
+                    this.dy += gravity;
+                    this.y += this.dy;
+                }
+
+                if (this.y + this.height >= groundY) {
+                    this.y = groundY - this.height;
+                    this.dy = 0;
+                    this.isGrounded = true;
+                }
+
+                if (this.isGrounded && isPlaying) {
+                    if (frameCount % 6 === 0) {
+                        this.legFrame = (this.legFrame + 1) % 2;
+                    }
+                }
+            }
+
+            draw() {
+                const mainColor = isNight ? '#e5e7eb' : '#374151';
+                const palette = { 'X': mainColor };
+
+                let sprite;
+                if (this.isDucking) {
+                    sprite = this.legFrame === 0 ? DINO_DUCK_1 : DINO_DUCK_2;
+                } else if (!this.isGrounded) {
+                    sprite = DINO_RUN_1;
+                } else {
+                    sprite = this.legFrame === 0 ? DINO_RUN_1 : DINO_RUN_2;
+                }
+
+                drawPixelArt(ctx, sprite, palette, this.x, this.y, 2);
+
+                // 게임 오버 시 픽셀 X 눈 표시
+                if (isGameOver) {
+                    ctx.fillStyle = '#ef4444';
+                    const eyeX = this.isDucking ? this.x + 36 : this.x + 22;
+                    const eyeY = this.isDucking ? this.y + 4 : this.y + 4;
+                    ctx.fillRect(eyeX, eyeY, 4, 4);
+                }
+            }
+        }
+
+        // 익룡 픽셀 스프라이트 (19x13 그리드, pixelSize = 2 -> 38x26)
+        const BIRD_WING_UP = [
+            ".......XX..........",
+            "......XXXX.........",
+            ".....XXXXXX........",
+            "....XXXXXXXX.......",
+            "...XXXXXXXXXX......",
+            "XXXXXXXXXXXXXXXX...",
+            ".XXXXXXXXXXXXXXXXXX",
+            "...XXXXXXXXXXXXXXX.",
+            ".....XXXXXXXXXX....",
+            ".......XXXXXX......",
+            "...................",
+            "...................",
+            "..................."
+        ];
+
+        const BIRD_WING_DOWN = [
+            "...................",
+            "...................",
+            "...................",
+            "...................",
+            "...................",
+            "XXXXXXXXXXXXXXXX...",
+            ".XXXXXXXXXXXXXXXXXX",
+            "...XXXXXXXXXXXXXXX.",
+            ".....XXXXXXXXXX....",
+            "......XXXXXXXX.....",
+            ".......XXXXXX......",
+            "........XXXX.......",
+            ".........XX........"
+        ];
+
+        // 운석(화염구) 픽셀 스프라이트 (15x15 그리드, pixelSize = 2 -> 30x30)
+        const METEOR_SPRITE = [
+            ".........OOOO..",
+            ".......OOOOYYOO",
+            ".....OOOOYYYYYO",
+            "....OOOYYYYWWYO",
+            "...OOYYYYWWWWYO",
+            "..OOYYYWWWWWWYO",
+            ".OOYYYWWWWWWYYO",
+            "OOYYYWWWWWWYYOO",
+            "OYYYWWWWWWYYOO.",
+            "OYYWWWWWWYYOO..",
+            "OYYWWWWWYYOO...",
+            ".OYYYYYYYOO....",
+            "..OOOOOOO......",
+            "...............",
+            "..............."
+        ];
+
+        /**
+         * 장애물 클래스 (선인장, 익룡, 운석, 가시 함정)
+         */
+        class Obstacle {
+            constructor() {
+                this.x = canvas.width + 20;
+                const rand = Math.random();
+
+                if (score > 450 && rand < 0.22) {
+                    // 신규 장애물 1: 대각선으로 떨어지는 운석 (화염구)
+                    this.type = 'meteor';
+                    this.width = 30;
+                    this.height = 30;
+                    this.y = 20 + Math.random() * 50;
+                    this.vy = 2.2 + Math.random() * 1.2; // 낙하 속도
+                    this.vx = gameSpeed * 1.25; // 기본 속도보다 빠르게 날아옴
+                } else if (score > 250 && rand < 0.48) {
+                    // 익룡
+                    this.type = 'bird';
+                    this.width = 38;
+                    this.height = 26;
+                    const heights = [groundY - 28, groundY - 52, groundY - 85];
+                    this.y = heights[Math.floor(Math.random() * heights.length)];
+                    this.wingFrame = 0;
+                } else if (score > 120 && rand < 0.68) {
+                    // 신규 장애물 2: 지면 가시 함정 (폭이 넓고 낮음)
+                    this.type = 'spikes';
+                    this.width = 48;
+                    this.height = 18;
+                    this.y = groundY - this.height;
+                } else {
+                    // 기본 선인장
+                    this.type = 'cactus';
+                    const variant = Math.floor(Math.random() * 3);
+                    if (variant === 0) {
+                        this.width = 20;
+                        this.height = 38;
+                    } else if (variant === 1) {
+                        this.width = 26;
+                        this.height = 50;
+                    } else {
+                        this.width = 46;
+                        this.height = 40;
+                    }
+                    this.y = groundY - this.height;
+                }
+            }
+
+            update() {
+                if (this.type === 'meteor') {
+                    this.x -= this.vx;
+                    this.y += this.vy;
+                    // 바닥에 닿으면 바닥을 타고 굴러감
+                    if (this.y + this.height >= groundY) {
+                        this.y = groundY - this.height;
+                        this.vy = 0;
+                    }
+                } else {
+                    this.x -= gameSpeed;
+                }
+
+                if (this.type === 'bird' && frameCount % 10 === 0) {
+                    this.wingFrame = (this.wingFrame + 1) % 2;
+                }
+            }
+
+            draw() {
+                if (this.type === 'cactus') {
+                    ctx.fillStyle = isNight ? '#34d399' : '#059669';
+                    if (this.width > 40) {
+                        this.drawSingleCactus(this.x, this.y + 4, 18, this.height - 4);
+                        this.drawSingleCactus(this.x + 22, this.y, 22, this.height);
+                    } else {
+                        this.drawSingleCactus(this.x, this.y, this.width, this.height);
+                    }
+                } else if (this.type === 'bird') {
+                    const palette = { 'X': isNight ? '#f87171' : '#dc2626' };
+                    const sprite = this.wingFrame === 0 ? BIRD_WING_UP : BIRD_WING_DOWN;
+                    drawPixelArt(ctx, sprite, palette, this.x, this.y, 2);
+                } else if (this.type === 'meteor') {
+                    const palette = {
+                        'O': '#ea580c', // 주황색 외곽
+                        'Y': '#facc15', // 노란색 불꽃
+                        'W': '#fef08a'  // 밝은 중심핵
+                    };
+                    drawPixelArt(ctx, METEOR_SPRITE, palette, this.x, this.y, 2);
+                } else if (this.type === 'spikes') {
+                    // 픽셀 계단식 가시 함정 3개 렌더링
+                    const spikeColor = isNight ? '#9ca3af' : '#4b5563';
+                    const tipColor = isNight ? '#f3f4f6' : '#1f2937';
+                    for (let i = 0; i < 3; i++) {
+                        const sx = this.x + i * 16;
+                        const sy = this.y;
+                        ctx.fillStyle = spikeColor;
+                        ctx.fillRect(sx + 2, sy + 12, 12, 6);
+                        ctx.fillRect(sx + 4, sy + 6, 8, 6);
+                        ctx.fillStyle = tipColor;
+                        ctx.fillRect(sx + 6, sy, 4, 6);
+                    }
+                }
+            }
+
+            drawSingleCactus(x, y, w, h) {
+                const stemW = Math.floor(w * 0.4);
+                const stemX = x + Math.floor((w - stemW) / 2);
+                // 중앙 줄기
+                ctx.fillRect(stemX, y, stemW, h);
+                // 왼쪽 팔
+                ctx.fillRect(x, y + Math.floor(h * 0.3), stemX - x, Math.floor(h * 0.15));
+                ctx.fillRect(x, y + Math.floor(h * 0.15), Math.floor(stemW * 0.7), Math.floor(h * 0.3));
+                // 오른쪽 팔
+                ctx.fillRect(stemX + stemW, y + Math.floor(h * 0.4), x + w - (stemX + stemW), Math.floor(h * 0.15));
+                ctx.fillRect(x + w - Math.floor(stemW * 0.7), y + Math.floor(h * 0.2), Math.floor(stemW * 0.7), Math.floor(h * 0.35));
+            }
+        }
+
+        /**
+         * 배경 요소 (구름, 별, 지면 자갈)
+         */
+        let clouds = [];
+        let groundParticles = [];
+
+        function initEnvironment() {
+            clouds = [];
+            for (let i = 0; i < 4; i++) {
+                clouds.push({
+                    x: Math.random() * canvas.width,
+                    y: 30 + Math.random() * 60,
+                    width: 40 + Math.random() * 30
+                });
+            }
+
+            groundParticles = [];
+            for (let i = 0; i < 25; i++) {
+                groundParticles.push({
+                    x: Math.random() * canvas.width,
+                    y: groundY + 6 + Math.random() * 20,
+                    size: 2 + Math.random() * 4
+                });
+            }
+        }
+
+        function updateAndDrawEnvironment() {
+            // 구름 / 별 렌더링
+            ctx.fillStyle = isNight ? 'rgba(255, 255, 255, 0.2)' : '#e5e7eb';
+            clouds.forEach(cloud => {
+                if (isPlaying) cloud.x -= gameSpeed * 0.2;
+                if (cloud.x + cloud.width < 0) {
+                    cloud.x = canvas.width + 20;
+                    cloud.y = 30 + Math.random() * 60;
+                }
+                ctx.beginPath();
+                ctx.roundRect(cloud.x, cloud.y, cloud.width, 14, 7);
+                ctx.fill();
+            });
+
+            // 달 그리기 (밤일 때)
+            if (isNight) {
+                ctx.fillStyle = '#fef08a';
+                ctx.beginPath();
+                ctx.arc(canvas.width - 80, 50, 14, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 지면 선
+            ctx.strokeStyle = isNight ? '#6b7280' : '#9ca3af';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(0, groundY);
+            ctx.lineTo(canvas.width, groundY);
+            ctx.stroke();
+
+            // 지면 자갈 움직임
+            ctx.fillStyle = isNight ? '#4b5563' : '#d1d5db';
+            groundParticles.forEach(p => {
+                if (isPlaying) p.x -= gameSpeed;
+                if (p.x < 0) p.x = canvas.width;
+                ctx.fillRect(p.x, p.y, p.size, 2);
+            });
+        }
+
+        /**
+         * 낮/밤 테마 전환
+         */
+        function updateTheme(nightMode) {
+            if (isNight === nightMode) return;
+            isNight = nightMode;
+            if (isNight) {
+                mainBody.classList.replace('bg-gray-100', 'bg-gray-900');
+                mainBody.classList.replace('text-gray-800', 'text-gray-100');
+                gameWrapper.classList.replace('bg-white', 'bg-gray-800');
+                gameWrapper.classList.replace('border-gray-300', 'border-gray-700');
+                scoreBoard.classList.replace('bg-white/80', 'bg-gray-800/90');
+                highScoreEl.classList.replace('text-gray-800', 'text-gray-200');
+            } else {
+                mainBody.classList.replace('bg-gray-900', 'bg-gray-100');
+                mainBody.classList.replace('text-gray-100', 'text-gray-800');
+                gameWrapper.classList.replace('bg-gray-800', 'bg-white');
+                gameWrapper.classList.replace('border-gray-700', 'border-gray-300');
+                scoreBoard.classList.replace('bg-gray-800/90', 'bg-white/80');
+                highScoreEl.classList.replace('text-gray-200', 'text-gray-800');
+            }
+        }
+
+        /**
+         * 충돌 감지 (판정을 조금 너그럽게 설정하여 억울한 죽음 방지)
+         */
+        function checkCollision(dino, obs) {
+            const padding = 6;
+            return (
+                dino.x + padding < obs.x + obs.width - padding &&
+                dino.x + dino.width - padding > obs.x + padding &&
+                dino.y + padding < obs.y + obs.height - padding &&
+                dino.y + dino.height - padding > obs.y + padding
+            );
+        }
+
+        let dino = new Dino();
+        let obstacles = [];
+        let nextObstacleTimer = 0;
+
+        function resetGame() {
+            isPlaying = true;
+            isGameOver = false;
+            score = 0;
+            gameSpeed = initialSpeed;
+            frameCount = 0;
+            obstacles = [];
+            nextObstacleTimer = 60;
+            dino = new Dino();
+            updateTheme(false);
+            overlay.classList.add('hidden');
+            gameLoop();
+        }
+
+        function triggerGameOver() {
+            isPlaying = false;
+            isGameOver = true;
+            sfx.playGameOver();
+            cancelAnimationFrame(animationId);
+
+            // 최고 점수 갱신
+            if (score > highScore) {
+                highScore = Math.floor(score);
+                localStorage.setItem('dinoHighScore', highScore);
+                highScoreEl.textContent = String(highScore).padStart(5, '0');
+            }
+
+            // 마지막 프레임 다시 그리기 (충돌 표시)
+            dino.draw();
+
+            overlayIcon.textContent = '💥';
+            overlayTitle.textContent = 'GAME OVER';
+            overlayDesc.textContent = `최종 점수: ${Math.floor(score)}점! 다시 도전해보세요.`;
+            startBtn.textContent = 'RETRY';
+            overlay.classList.remove('hidden');
+        }
+
+        function drawStaticScene() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            updateAndDrawEnvironment();
+            dino.draw();
+        }
+
+        /**
+         * 메인 게임 루프
+         */
+        function gameLoop() {
+            if (!isPlaying) return;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            frameCount++;
+
+            // 1. 배경 그리기
+            updateAndDrawEnvironment();
+
+            // 2. 공룡 업데이트 및 그리기
+            dino.update();
+            dino.draw();
+
+            // 3. 장애물 생성 타이머
+            nextObstacleTimer--;
+            if (nextObstacleTimer <= 0) {
+                obstacles.push(new Obstacle());
+                // 속도에 비례해 최소 간격 보장 + 랜덤성 부여
+                const minGap = Math.max(45, 95 - gameSpeed * 2.5);
+                nextObstacleTimer = Math.floor(minGap + Math.random() * 55);
+            }
+
+            // 4. 장애물 업데이트, 그리기 및 충돌 체크
+            for (let i = obstacles.length - 1; i >= 0; i--) {
+                const obs = obstacles[i];
+                obs.update();
+                obs.draw();
+
+                if (checkCollision(dino, obs)) {
+                    triggerGameOver();
+                    return;
+                }
+
+                // 화면 밖으로 나간 장애물 제거
+                if (obs.x + obs.width < 0) {
+                    obstacles.splice(i, 1);
+                }
+            }
+
+            // 5. 점수 및 난이도 업데이트
+            const prevScore = Math.floor(score);
+            score += 0.15;
+            const currentScore = Math.floor(score);
+
+            if (currentScore !== prevScore) {
+                scoreEl.textContent = String(currentScore).padStart(5, '0');
+
+                // 100점 단위 효과음
+                if (currentScore > 0 && currentScore % 100 === 0) {
+                    sfx.playScore();
+                }
+
+                // 700점마다 낮/밤 전환
+                const cycle = Math.floor(currentScore / 700) % 2;
+                updateTheme(cycle === 1);
+            }
+
+            // 점진적 속도 증가
+            if (gameSpeed < maxSpeed) {
+                gameSpeed += 0.0012;
+            }
+
+            animationId = requestAnimationFrame(gameLoop);
+        }
+
+        /**
+         * 이벤트 리스너 (키보드, 마우스, 터치)
+         */
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'Space' || e.code === 'ArrowUp') {
+                e.preventDefault();
+                if (!isPlaying) {
+                    resetGame();
+                } else {
+                    dino.jump();
+                }
+            } else if (e.code === 'ArrowDown') {
+                e.preventDefault();
+                if (isPlaying) dino.duck(true);
+            }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'ArrowDown') {
+                if (isPlaying) dino.duck(false);
+            }
+        });
+
+        // 시작/재시작 버튼
+        startBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            resetGame();
+        });
+
+        // 캔버스 영역 터치/클릭 시 점프
+        gameWrapper.addEventListener('touchstart', (e) => {
+            if (e.target === startBtn) return;
+            e.preventDefault();
+            if (!isPlaying) {
+                resetGame();
+            } else {
+                dino.jump();
+            }
+        }, { passive: false });
+
+        gameWrapper.addEventListener('mousedown', (e) => {
+            if (e.target === startBtn) return;
+            if (isPlaying) {
+                dino.jump();
+            }
+        });
+
+        // 하단 컨트롤 버튼 이벤트 (PC 클릭 & 모바일 터치 동시 지원)
+        const btnJump = document.getElementById('btn-jump');
+        const btnDuck = document.getElementById('btn-duck');
+
+        const handleJumpAction = (e) => {
+            e.preventDefault();
+            if (!isPlaying) resetGame();
+            else dino.jump();
+        };
+
+        btnJump.addEventListener('mousedown', handleJumpAction);
+        btnJump.addEventListener('touchstart', handleJumpAction, { passive: false });
+
+        const handleDuckStart = (e) => {
+            e.preventDefault();
+            if (isPlaying) dino.duck(true);
+        };
+        const handleDuckEnd = (e) => {
+            e.preventDefault();
+            if (isPlaying) dino.duck(false);
+        };
+
+        btnDuck.addEventListener('mousedown', handleDuckStart);
+        btnDuck.addEventListener('mouseup', handleDuckEnd);
+        btnDuck.addEventListener('mouseleave', handleDuckEnd);
+        btnDuck.addEventListener('touchstart', handleDuckStart, { passive: false });
+        btnDuck.addEventListener('touchend', handleDuckEnd, { passive: false });
+
+        // 사운드 토글
+        const soundToggle = document.getElementById('sound-toggle');
+        soundToggle.addEventListener('click', () => {
+            sfx.muted = !sfx.muted;
+            soundToggle.textContent = sfx.muted ? '🔇' : '🔊';
+        });
+
+        // 초기화 및 창 크기 변경 대응
+        window.addEventListener('resize', resizeCanvas);
+        window.onload = () => {
+            resizeCanvas();
+            initEnvironment();
+            dino = new Dino();
+            drawStaticScene();
+        };
+    </script>
+</body>
+</html>
