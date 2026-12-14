@@ -95,6 +95,93 @@
 
     <script>
         /**
+         * 전역 변수 및 DOM 요소 초기화
+         */
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const mainBody = document.getElementById('main-body');
+        const gameWrapper = document.getElementById('game-wrapper');
+        const scoreBoard = document.getElementById('score-board');
+        const scoreEl = document.getElementById('current-score');
+        const highScoreEl = document.getElementById('high-score');
+        const overlay = document.getElementById('overlay');
+        const overlayIcon = document.getElementById('overlay-icon');
+        const overlayTitle = document.getElementById('overlay-title');
+        const overlayDesc = document.getElementById('overlay-desc');
+        const startBtn = document.getElementById('start-btn');
+
+        let isPlaying = false;
+        let isGameOver = false;
+        let isNight = false;
+        let score = 0;
+        let highScore = parseInt(localStorage.getItem('dinoHighScore')) || 0;
+        highScoreEl.textContent = String(highScore).padStart(5, '0');
+
+        const initialSpeed = 6.2;
+        const maxSpeed = 14.5;
+        let gameSpeed = initialSpeed;
+        const gravity = 0.65;
+        let groundY = 200;
+        let frameCount = 0;
+        let animationId;
+
+        function resizeCanvas() {
+            canvas.width = gameWrapper.clientWidth;
+            canvas.height = gameWrapper.clientHeight;
+            groundY = canvas.height - 36;
+            if (typeof dino !== 'undefined' && dino && dino.isGrounded) {
+                dino.y = groundY - dino.height;
+            }
+            if (!isPlaying && typeof drawStaticScene === 'function') {
+                drawStaticScene();
+            }
+        }
+
+        /**
+         * Web Audio API 레트로 효과음 생성기
+         */
+        const sfx = {
+            ctx: null,
+            muted: false,
+            init() {
+                if (!this.ctx) {
+                    const AudioContext = window.AudioContext || window.webkitAudioContext;
+                    if (AudioContext) this.ctx = new AudioContext();
+                }
+            },
+            playTone(freq, type, duration, slideFreq = null) {
+                if (this.muted) return;
+                this.init();
+                if (!this.ctx) return;
+                try {
+                    const osc = this.ctx.createOscillator();
+                    const gain = this.ctx.createGain();
+                    osc.type = type;
+                    osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+                    if (slideFreq) {
+                        osc.frequency.exponentialRampToValueAtTime(slideFreq, this.ctx.currentTime + duration);
+                    }
+                    gain.gain.setValueAtTime(0.12, this.ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+                    osc.connect(gain);
+                    gain.connect(this.ctx.destination);
+                    osc.start();
+                    osc.stop(this.ctx.currentTime + duration);
+                } catch (e) {}
+            },
+            playJump() {
+                this.playTone(320, 'square', 0.14, 620);
+            },
+            playScore() {
+                this.playTone(587.33, 'square', 0.08);
+                setTimeout(() => this.playTone(880, 'square', 0.16), 80);
+            },
+            playGameOver() {
+                this.playTone(220, 'sawtooth', 0.28, 70);
+            }
+        };
+
+        /**
          * 픽셀 아트 매트릭스 렌더러 헬퍼
          */
         function drawPixelArt(ctx, matrix, palette, x, y, pixelSize) {
@@ -114,6 +201,32 @@
                 }
             }
         }
+
+        // 정교한 도트 공룡 스프라이트 (점프 자세 - 양발 모음)
+        const DINO_JUMP = [
+            "..........XXXXXXXX..",
+            ".........XXXXXXXXXX.",
+            ".........XX.XXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXXXXXX.",
+            ".........XXXXXX.....",
+            ".........XXXXXXXXX..",
+            "X.......XXXXXXXX....",
+            "X......XXXXXXXXXX...",
+            "XX....XXXXXXXXXXXX..",
+            "XXX..XXXXXXXXXXXX.X.",
+            "XXXXXXXXXXXXXXXXX...",
+            ".XXXXXXXXXXXXXXXX...",
+            "..XXXXXXXXXXXXXX....",
+            "...XXXXXXXXXXXX.....",
+            "....XXXXXXXXXX......",
+            ".....XXXX..XXXX.....",
+            ".....XXX....XXX.....",
+            ".....XXXX...XXXX....",
+            "....................",
+            "...................."
+        ];
 
         // 정교한 도트 공룡 스프라이트 (서있는 자세 - 20x22 그리드, pixelSize = 2 -> 40x44)
         const DINO_RUN_1 = [
@@ -276,7 +389,7 @@
                 if (this.isDucking) {
                     sprite = this.legFrame === 0 ? DINO_DUCK_1 : DINO_DUCK_2;
                 } else if (!this.isGrounded) {
-                    sprite = DINO_RUN_1;
+                    sprite = DINO_JUMP;
                 } else {
                     sprite = this.legFrame === 0 ? DINO_RUN_1 : DINO_RUN_2;
                 }
@@ -345,23 +458,99 @@
             "..............."
         ];
 
+        // 구르는 돌덩이 픽셀 스프라이트 (14x14 그리드, pixelSize = 2 -> 28x28)
+        const BOULDER_SPRITE = [
+            "....DDDDDD....",
+            "..DDLLLLLLDD..",
+            ".DLLLLHHLLLLD.",
+            "DLLLLHHHHLLLLD",
+            "DLLLLHHLLLLLLD",
+            "DLLLLLLLLDDLLD",
+            "DLLLLLLDDDDLLD",
+            "DLLLLDDDDLLLLD",
+            "DLLLLLLLLLLLLD",
+            ".DLLLLLLLLLLD.",
+            "..DDLLLLLLDD..",
+            "....DDDDDD....",
+            "..............",
+            ".............."
+        ];
+
+        // 픽셀 선인장 스프라이트 (단일 큰 선인장 - 13x24 그리드, pixelSize = 2 -> 26x48)
+        const CACTUS_TALL = [
+            ".....GGG.....",
+            "....GLLLG....",
+            "....GLLLG....",
+            ".GG.GLLLG.GG.",
+            "GLLGGLLLGLLLG",
+            "GLLGGLLLGLLLG",
+            "GLLGGLLLGLLLG",
+            "GLLGGLLLGLLLG",
+            "GLLGGLLLGLLLG",
+            ".GGGGLLLGLLLG",
+            "....GLLLGLLLG",
+            "....GLLLGGGG.",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GLLLG....",
+            "....GGGGG...."
+        ];
+
+        // 픽셀 선인장 스프라이트 (작은 쌍둥이 선인장 - 21x18 그리드, pixelSize = 2 -> 42x36)
+        const CACTUS_DOUBLE = [
+            "...GGG........GGG....",
+            "..GLLLG......GLLLG...",
+            ".GGLLLG.GG..GGLLLG.GG",
+            "GLLLLLGGLLGGLLLLLGGLL",
+            "GLLLLLGGLLGGLLLLLGGLL",
+            "GLLLLLGGLLGGLLLLLGGLL",
+            ".GGLLLGGGG..GGLLLGGGG",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GLLLG......GLLLG...",
+            "..GGGGG......GGGGG..."
+        ];
+
         /**
-         * 장애물 클래스 (선인장, 익룡, 운석, 가시 함정)
+         * 장애물 클래스 (선인장, 익룡, 운석, 가시 함정, 구르는 바위)
          */
         class Obstacle {
             constructor() {
                 this.x = canvas.width + 20;
                 const rand = Math.random();
 
-                if (score > 450 && rand < 0.22) {
-                    // 신규 장애물 1: 대각선으로 떨어지는 운석 (화염구)
+                if (score > 450 && rand < 0.20) {
+                    // 대각선으로 떨어지는 운석 (화염구)
                     this.type = 'meteor';
                     this.width = 30;
                     this.height = 30;
                     this.y = 20 + Math.random() * 50;
-                    this.vy = 2.2 + Math.random() * 1.2; // 낙하 속도
-                    this.vx = gameSpeed * 1.25; // 기본 속도보다 빠르게 날아옴
-                } else if (score > 250 && rand < 0.48) {
+                    this.vy = 2.2 + Math.random() * 1.2;
+                    this.vx = gameSpeed * 1.25;
+                } else if (score > 320 && rand < 0.38) {
+                    // 신규 장애물: 빠르게 굴러오는 통통 튀는 바위
+                    this.type = 'boulder';
+                    this.width = 28;
+                    this.height = 24;
+                    this.y = groundY - this.height;
+                    this.vx = gameSpeed * 1.18;
+                    this.bouncePhase = 0;
+                } else if (score > 220 && rand < 0.60) {
                     // 익룡
                     this.type = 'bird';
                     this.width = 38;
@@ -369,25 +558,22 @@
                     const heights = [groundY - 28, groundY - 52, groundY - 85];
                     this.y = heights[Math.floor(Math.random() * heights.length)];
                     this.wingFrame = 0;
-                } else if (score > 120 && rand < 0.68) {
-                    // 신규 장애물 2: 지면 가시 함정 (폭이 넓고 낮음)
+                } else if (score > 100 && rand < 0.78) {
+                    // 지면 가시 함정 (폭이 넓고 낮음)
                     this.type = 'spikes';
                     this.width = 48;
                     this.height = 18;
                     this.y = groundY - this.height;
                 } else {
-                    // 기본 선인장
+                    // 픽셀 선인장 (큰 단일 또는 쌍둥이)
                     this.type = 'cactus';
-                    const variant = Math.floor(Math.random() * 3);
-                    if (variant === 0) {
-                        this.width = 20;
-                        this.height = 38;
-                    } else if (variant === 1) {
-                        this.width = 26;
-                        this.height = 50;
+                    this.isDouble = Math.random() > 0.5;
+                    if (this.isDouble) {
+                        this.width = 42;
+                        this.height = 36;
                     } else {
-                        this.width = 46;
-                        this.height = 40;
+                        this.width = 26;
+                        this.height = 48;
                     }
                     this.y = groundY - this.height;
                 }
@@ -397,11 +583,15 @@
                 if (this.type === 'meteor') {
                     this.x -= this.vx;
                     this.y += this.vy;
-                    // 바닥에 닿으면 바닥을 타고 굴러감
                     if (this.y + this.height >= groundY) {
                         this.y = groundY - this.height;
                         this.vy = 0;
                     }
+                } else if (this.type === 'boulder') {
+                    this.x -= this.vx;
+                    this.bouncePhase += 0.25;
+                    // 바닥을 통통 튀면서 굴러가는 효과
+                    this.y = (groundY - this.height) - Math.abs(Math.sin(this.bouncePhase)) * 14;
                 } else {
                     this.x -= gameSpeed;
                 }
@@ -413,26 +603,31 @@
 
             draw() {
                 if (this.type === 'cactus') {
-                    ctx.fillStyle = isNight ? '#34d399' : '#059669';
-                    if (this.width > 40) {
-                        this.drawSingleCactus(this.x, this.y + 4, 18, this.height - 4);
-                        this.drawSingleCactus(this.x + 22, this.y, 22, this.height);
-                    } else {
-                        this.drawSingleCactus(this.x, this.y, this.width, this.height);
-                    }
+                    const palette = {
+                        'G': isNight ? '#10b981' : '#047857',
+                        'L': isNight ? '#6ee7b7' : '#10b981'
+                    };
+                    const sprite = this.isDouble ? CACTUS_DOUBLE : CACTUS_TALL;
+                    drawPixelArt(ctx, sprite, palette, this.x, this.y, 2);
                 } else if (this.type === 'bird') {
                     const palette = { 'X': isNight ? '#f87171' : '#dc2626' };
                     const sprite = this.wingFrame === 0 ? BIRD_WING_UP : BIRD_WING_DOWN;
                     drawPixelArt(ctx, sprite, palette, this.x, this.y, 2);
                 } else if (this.type === 'meteor') {
                     const palette = {
-                        'O': '#ea580c', // 주황색 외곽
-                        'Y': '#facc15', // 노란색 불꽃
-                        'W': '#fef08a'  // 밝은 중심핵
+                        'O': '#ea580c',
+                        'Y': '#facc15',
+                        'W': '#fef08a'
                     };
                     drawPixelArt(ctx, METEOR_SPRITE, palette, this.x, this.y, 2);
+                } else if (this.type === 'boulder') {
+                    const palette = {
+                        'D': isNight ? '#4b5563' : '#374151',
+                        'L': isNight ? '#9ca3af' : '#6b7280',
+                        'H': isNight ? '#e5e7eb' : '#d1d5db'
+                    };
+                    drawPixelArt(ctx, BOULDER_SPRITE, palette, this.x, this.y, 2);
                 } else if (this.type === 'spikes') {
-                    // 픽셀 계단식 가시 함정 3개 렌더링
                     const spikeColor = isNight ? '#9ca3af' : '#4b5563';
                     const tipColor = isNight ? '#f3f4f6' : '#1f2937';
                     for (let i = 0; i < 3; i++) {
@@ -445,19 +640,6 @@
                         ctx.fillRect(sx + 6, sy, 4, 6);
                     }
                 }
-            }
-
-            drawSingleCactus(x, y, w, h) {
-                const stemW = Math.floor(w * 0.4);
-                const stemX = x + Math.floor((w - stemW) / 2);
-                // 중앙 줄기
-                ctx.fillRect(stemX, y, stemW, h);
-                // 왼쪽 팔
-                ctx.fillRect(x, y + Math.floor(h * 0.3), stemX - x, Math.floor(h * 0.15));
-                ctx.fillRect(x, y + Math.floor(h * 0.15), Math.floor(stemW * 0.7), Math.floor(h * 0.3));
-                // 오른쪽 팔
-                ctx.fillRect(stemX + stemW, y + Math.floor(h * 0.4), x + w - (stemX + stemW), Math.floor(h * 0.15));
-                ctx.fillRect(x + w - Math.floor(stemW * 0.7), y + Math.floor(h * 0.2), Math.floor(stemW * 0.7), Math.floor(h * 0.35));
             }
         }
 
